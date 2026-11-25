@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"io"
+	"net"
 )
 
 func main() {
@@ -48,5 +50,28 @@ func runClient(addr string, id int, timeout time.Duration) error {
 	// TODO (Q10): set a deadline so a silent server can't hang wg.Wait().
 	// TODO: write a payload unique to this id.
 	// TODO (Q10): read it back with io.ReadFull, not Read, and compare.
-	return fmt.Errorf("TODO: runClient(%s, %d, %v)", addr, id, timeout)
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("dial: %w", err)
+	}
+	defer conn.Close()
+	
+	if timeout > 0 {
+		conn.SetDeadline(time.Now().Add(timeout))
+	}
+	_, err = conn.Write([]byte(fmt.Sprintf("payload-%d", id)))
+	if err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
+	buf := make([]byte, len(fmt.Sprintf("payload-%d", id)))
+	_, err = io.ReadFull(conn, buf)
+	if err != nil {
+		return fmt.Errorf("read: %w", err)
+	}
+
+	if string(buf) != fmt.Sprintf("payload-%d", id) {
+		return fmt.Errorf("read: expected %q, got %q", fmt.Sprintf("payload-%d", id), string(buf))
+	}
+
+	return nil
 }
