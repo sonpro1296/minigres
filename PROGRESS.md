@@ -5,7 +5,7 @@ Start date: 2026-11-13    Hours per week: about 10
 ## Status
 | Stage | Weeks | Status | Notes |
 |---|---|---|---|
-| 0. Foundations | 1-6 | in progress | week 1 started 2026-11-13 |
+| 0. Foundations | 1-6 | in progress | week 1 met 2026-11-13; week 2 started 2026-11-14 |
 | 1. Thin gateway | 7-9 | not started | |
 | 2. Consensus | 10-24 | not started | |
 | 3. Routing | 25-36 | not started | |
@@ -119,6 +119,60 @@ Copy this block for each week. A target is met only with evidence: the command a
   the risk because the lab holds no real data. This overrides the CLAUDE.md rule "keep
   Postgres ports off the public internet". The Week 1 scan evidence above describes the
   setup before this change. Repo default stays `127.0.0.1`.
+- What I learned:
+- What went wrong / blockers:
+- Carry over to next week:
+
+### Week 2: Go for network code
+- Planned hours / actual hours: 10 /
+- Target (from `plan/stage-0-foundations.md`): `go test -race -count=20 ./...` passes;
+  1,000 concurrent clients echo within a timeout; the shutdown test shows no leaked goroutines.
+- Met? partly (2026-11-25): all tests pass on the lab host; `go vet` and the load client run still open.
+- Definition of done (each item = a named test or a command; paste output as evidence):
+  - Behaviour (tests in `lab/echo/server_test.go`)
+    - [x] `TestEcho`: table-driven; empty write, 1 byte, "hello", 64 KiB, 1 MiB all echo back byte-for-byte.
+    - [x] `TestConcurrentClients`: 1,000 clients connect at once, each sends a unique payload,
+          each gets *its own* payload back; whole test finishes within 10 s.
+    - [x] `TestIdleTimeout`: with idle timeout 100 ms, a silent client is disconnected within
+          100-500 ms (assert both bounds; too early is also a bug).
+    - [x] `TestActiveClientNotTimedOut`: a client that keeps sending past the idle timeout
+          stays connected (deadline is reset per read, not set once).
+    - [x] `TestConnCount`: open 3 -> count 3; close them -> count returns to 0 (poll with a deadline).
+  - Shutdown
+    - [x] `TestShutdownNoClients`: `Shutdown` returns nil promptly; `Serve` returns `ErrServerClosed`.
+    - [x] `TestShutdownRefusesNewConns`: after `Shutdown` starts, a new dial fails.
+    - [x] `TestShutdownDrains`: an in-flight client finishes its echo before shutdown completes.
+    - [x] `TestShutdownForce`: an idle client that never leaves; `Shutdown(ctx)` with 200 ms
+          deadline returns `context.DeadlineExceeded` and the connection is closed.
+    - [x] `TestShutdownTwice`: calling `Shutdown` twice neither panics nor hangs.
+  - Leaks and races
+    - [x] Every test package uses `goleak.VerifyTestMain` (go.uber.org/goleak).
+    - [x] `go test -race -count=20 ./lab/echo/...` passes, output pasted here.
+    - [ ] `go vet ./...` is clean.
+  - Load client
+    - [ ] `go run ./lab/echo/cmd/loadclient -addr 127.0.0.1:<port> -n 1000` prints
+          successes, failures and total time; 1000/1000 succeed. Output pasted here.
+  - Write-down
+    - [x] Short note `docs/notes/go-network.md`: why a blocked `Read` ignores context, and how
+          deadlines/`Close` unblock it (3-5 sentences, own words).
+- Out of scope this week: TLS, metrics endpoints, config files, any Postgres code.
+- Evidence (command and output, or file path):
+  - [x] Race + leak run on the lab host (2026-11-25), real goleak v1.3.0:
+    ```
+    sonvd@tinted-desire:~/minigres$ go test -race -count=20 ./lab/echo/...
+    ok      github.com/sonpro1296/minigres/lab/echo 27.120s
+    ?       github.com/sonpro1296/minigres/lab/echo/cmd/loadclient  [no test files]
+    ```
+    Covers the 10 named tests plus `TestShutdownBeforeServe` and `TestZeroTimeoutsMeanNoTimeout`.
+  - [~] Same command on the Windows laptop (2026-11-25): everything passes except
+    `TestConcurrentClients`, ~790/1000 dials refused in every run
+    ("No connection could be made because the target machine actively refused it").
+    Cause: Windows caps the listen backlog at about 200 and rejects the overflow; Linux drops
+    it and the client retries. Not a server bug; the lab host (Linux) is the reference.
+  - Note: `docs/notes/go-network.md`, assembled from my Session A answers and checked against
+    the `net.Conn` and `io` docs.
+- AI did: coached Session A (Q1-Q10); wrote `server_test.go` on request and the zero-timeout
+  fix in `server.go` (`deadline()` helper). I wrote the rest of `server.go`.
 - What I learned:
 - What went wrong / blockers:
 - Carry over to next week:
