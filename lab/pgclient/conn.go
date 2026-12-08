@@ -1,0 +1,145 @@
+// Package pgclient is a tiny Postgres client with no driver: Week 3 of minigres.
+// It speaks protocol 3.0: startup with trust auth, then simple Query.
+// Design notes: docs/notes/wire-protocol.md. (Qn) tags refer to the Session A questions.
+package pgclient
+
+import (
+	"database/sql"
+	"fmt"
+	"net"
+	"time"
+)
+
+// protocolVersion30 is major 3, minor 0: 3<<16 | 0 = 196608 (Q3).
+const protocolVersion30 = 3 << 16
+
+// maxMessageLen caps the length field before we allocate. The value is our own
+// sanity limit, not part of the protocol (Q1).
+const maxMessageLen = 64 << 20 // 64 MiB
+
+// Conn is one connection to a Postgres server, after a successful startup.
+type Conn struct {
+	nc     net.Conn
+	params map[string]string // ParameterStatus values: server_version, TimeZone, ...
+	pid    uint32            // from BackendKeyData (only needed to cancel queries)
+	secret uint32
+	status byte // last ReadyForQuery status: 'I' idle, 'T' in transaction, 'E' failed transaction
+}
+
+// Column describes one result column, from RowDescription.
+type Column struct {
+	Name    string
+	TypeOID uint32 // e.g. 23 = int4, 25 = text
+}
+
+// Result is everything one statement returned.
+type Result struct {
+	Columns []Column
+	Rows    [][]sql.NullString // Valid == false means NULL (Q5)
+	Tag     string             // CommandComplete tag, e.g. "SELECT 1000"
+}
+
+// PgError is an ErrorResponse from the server.
+type PgError struct {
+	Severity string // field 'S'
+	Code     string // field 'C': the SQLSTATE, e.g. "42601" (syntax error)
+	Message  string // field 'M'
+}
+
+func (e *PgError) Error() string {
+	return fmt.Sprintf("%s %s: %s", e.Severity, e.Code, e.Message)
+}
+
+// Connect dials addr, sends the startup message, and reads until ReadyForQuery.
+func Connect(addr, user, database string, timeout time.Duration) (*Conn, error) {
+	// TODO: dial with a timeout.
+	// TODO (Q3): send the startup message: no type byte.
+	// TODO: read messages until 'Z':
+	//   'R' AuthenticationOk: body is Int32 0; any other code -> error (we only do trust)
+	//   'S' ParameterStatus:  two null-terminated strings -> c.params
+	//   'K' BackendKeyData:   Int32 pid, Int32 secret
+	//   'E' ErrorResponse:    start-up failed; return it as *PgError
+	//   'N' NoticeResponse:   ignore (or print)
+	//   'Z' ReadyForQuery:    save the status byte; done
+	//   anything else:        error and close (Q4)
+	conn, err := net.DialTimeout("tcp", addr, timeout)
+	if err != nil {
+		return nil, fmt.Errorf("dial: %w", err)
+	}
+
+	c := &Conn{
+		nc:     conn,
+		params: make(map[string]string),
+	}
+
+	startupMsg := startupMessage(user, database)
+	conn.Write(startupMsg)
+
+	for {
+		msgType, body, err := readMessage(conn)
+		if err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("read message: %w", err)
+		}
+		// switch msgType {
+		// case 'R':
+		// 	authCode := binary.BigEndian.Uint32(body)
+		// 	if authCode != 0 {
+		// 		conn.Close()
+		// 		return nil, fmt.Errorf("authentication failed: code %d", authCode)
+		// 	}
+		// case 'S':
+		// 	r := &reader{b: body}
+		// 	key := r.cstring()
+		// 	value := r.cstring()
+		// 	c.params[key] = value
+		// case 'K':
+		// 	r := &reader{b: body}
+		// 	c.pid = r.uint32()
+		// 	c.secret = r.uint32()
+		// case 'E':
+		// 	pgErr := decodeError(body)
+		// 	conn.Close()
+		// 	return nil, pgErr
+		// case 'N':
+		// 	// Ignore notice
+		// case 'Z':
+		// 	c.status = body[0]
+		// 	return c, nil
+		// default:
+		// 	conn.Close()
+		// 	return nil, fmt.Errorf("unexpected message type: %c", msgType)
+		// }
+		fmt.Println(fmt.Printf("%c  len=%d\n", msgType, len(body)))
+
+	}
+	return c, nil
+
+}
+
+// Query runs one simple Query and returns one Result per statement in sql.
+// On an ErrorResponse it still reads up to ReadyForQuery before returning
+// the error, so the connection stays in sync (Q4).
+func (c *Conn) Query(sql string) ([]Result, error) {
+	// TODO: send 'Q' with the query string, null-terminated.
+	// TODO (Q4): loop until 'Z', not 'C':
+	//   'T' start a new Result, decode columns
+	//   'D' append a decoded row to the current Result
+	//   'C' set the current Result's Tag; one statement done
+	//   'I' EmptyQueryResponse: nothing to do
+	//   'E' remember the error, KEEP READING
+	//   'N' ignore (or print)
+	//   'Z' save status; return results and any remembered error
+	//   anything else: error and close the connection
+	panic("TODO: Query")
+}
+
+// Close sends Terminate ('X') and closes the connection.
+func (c *Conn) Close() error {
+	// TODO: send 'X' with an empty body (length 4), then close nc.
+	panic("TODO: Close")
+}
+
+// Status returns the transaction status from the last ReadyForQuery.
+// You will need this in week 8.
+func (c *Conn) Status() byte { return c.status }
