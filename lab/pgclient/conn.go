@@ -110,7 +110,7 @@ func Connect(addr, user, database string, timeout time.Duration) (*Conn, error) 
 		// 	conn.Close()
 		// 	return nil, fmt.Errorf("unexpected message type: %c", msgType)
 		// }
-		fmt.Printf("%c  len=%d\n", msgType, len(body))
+		fmt.Printf("%c  %q\n", msgType, body)
 
 	}
 	return c, nil
