@@ -66,6 +66,7 @@ func Connect(addr, user, database string, timeout time.Duration) (*Conn, error) 
 	if err != nil {
 		return nil, fmt.Errorf("dial: %w", err)
 	}
+	conn.SetDeadline(time.Now().Add(timeout))
 
 	c := &Conn{
 		nc:     conn,
@@ -73,47 +74,68 @@ func Connect(addr, user, database string, timeout time.Duration) (*Conn, error) 
 	}
 
 	startupMsg := startupMessage(user, database)
-	conn.Write(startupMsg)
+	_, err = conn.Write(startupMsg)
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("write startup message: %w", err)
+	}
 
 	for {
 		msgType, body, err := readMessage(conn)
+		r := &reader{b: body}
 		if err != nil {
 			conn.Close()
 			return nil, fmt.Errorf("read message: %w", err)
 		}
-		// switch msgType {
-		// case 'R':
-		// 	authCode := binary.BigEndian.Uint32(body)
-		// 	if authCode != 0 {
-		// 		conn.Close()
-		// 		return nil, fmt.Errorf("authentication failed: code %d", authCode)
-		// 	}
-		// case 'S':
-		// 	r := &reader{b: body}
-		// 	key := r.cstring()
-		// 	value := r.cstring()
-		// 	c.params[key] = value
-		// case 'K':
-		// 	r := &reader{b: body}
-		// 	c.pid = r.uint32()
-		// 	c.secret = r.uint32()
-		// case 'E':
-		// 	pgErr := decodeError(body)
-		// 	conn.Close()
-		// 	return nil, pgErr
-		// case 'N':
-		// 	// Ignore notice
-		// case 'Z':
-		// 	c.status = body[0]
-		// 	return c, nil
-		// default:
-		// 	conn.Close()
-		// 	return nil, fmt.Errorf("unexpected message type: %c", msgType)
-		// }
-		fmt.Printf("%c  %q\n", msgType, body)
+		switch msgType {
+		case 'R':
+			authCode := r.uint32()
+			if r.err != nil {
+				conn.Close()
+				return nil, fmt.Errorf("bad R message: %w", r.err)
+			}
+			if authCode != 0 {
+				conn.Close()
+				return nil, fmt.Errorf("unsupported auth method: code %d", authCode)
+			}
+		case 'S':
+			key := r.cstring()
+			value := r.cstring()
+			if r.err != nil {
+				conn.Close()
+				return nil, fmt.Errorf("bad S message: %w", r.err)
+			}
+			c.params[key] = value
+			fmt.Printf("ParameterStatus: %s = %s\n", key, value)
+		case 'K':
+			c.pid = r.uint32()
+			c.secret = r.uint32()
+			if r.err != nil {
+				conn.Close()
+				return nil, fmt.Errorf("bad K message: %w", r.err)
+			}
+		case 'E':
+			pgErr := decodeError(body)
+			conn.Close()
+			return nil, pgErr
+		case 'N':
+			// Ignore notice
+		case 'Z':
+			st := r.bytes(1)
+			if r.err != nil {
+				conn.Close()
+				return nil, fmt.Errorf("bad Z message: %w", r.err)
+			}
+			c.status = st[0]
+			conn.SetDeadline(time.Time{})
+			return c, nil
+		default:
+			conn.Close()
+			return nil, fmt.Errorf("unexpected message type: %c", msgType)
+		}
+		// fmt.Printf("%c  %q\n", msgType, body)
 
 	}
-	return c, nil
 
 }
 

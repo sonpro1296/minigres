@@ -39,7 +39,7 @@ func readMessage(r io.Reader) (typ byte, body []byte, err error) {
 func writeMessage(w io.Writer, typ byte, body []byte) error {
 	// TODO (Q2): length = 4 + len(body), big-endian. Send it as ONE Write.
 	length := int32(4 + len(body))
-	sentBytes := make([]byte, 5 + len(body))
+	sentBytes := make([]byte, 5+len(body))
 	sentBytes[0] = typ
 	sentBytes[1] = byte(length >> 24)
 	sentBytes[2] = byte(length >> 16)
@@ -50,7 +50,7 @@ func writeMessage(w io.Writer, typ byte, body []byte) error {
 	if err != nil {
 		return err
 	}
-	return nil	
+	return nil
 }
 
 // startupMessage builds the startup packet: Int32 length, Int32 version,
@@ -71,7 +71,7 @@ func startupMessage(user, database string) []byte {
 	buf = append(buf, 0) // final \0
 	binary.BigEndian.PutUint32(buf[0:4], uint32(len(buf)))
 	return buf
-	
+
 }
 
 // ---------------------------------------------------------------------------
@@ -86,14 +86,66 @@ type reader struct {
 	err error
 }
 
-func (r *reader) int16() int16   { panic("TODO: int16") }
-func (r *reader) int32() int32   { panic("TODO: int32") } // signed: DataRow uses -1 for NULL (Q5)
-func (r *reader) uint32() uint32 { panic("TODO: uint32") }
+func (r *reader) int16() int16 {
+	if r.err != nil {
+		return 0
+	}
+	if len(r.b) < 2 {
+		r.err = fmt.Errorf("pgclient: int16: not enough bytes")
+		return 0
+	}
+	v := int16(binary.BigEndian.Uint16(r.b[:2]))
+	r.b = r.b[2:]
+	return v
+}
+func (r *reader) int32() int32 {
+	if r.err != nil {
+		return 0
+	}
+	if len(r.b) < 4 {
+		r.err = fmt.Errorf("pgclient: int32: not enough bytes")
+		return 0
+	}
+	v := int32(binary.BigEndian.Uint32(r.b[:4]))
+	r.b = r.b[4:]
+	return v
+} // signed: DataRow uses -1 for NULL (Q5)
+func (r *reader) uint32() uint32 {
+	if r.err != nil {
+		return 0
+	}
+	if len(r.b) < 4 {
+		r.err = fmt.Errorf("pgclient: int32: not enough bytes")
+		return 0
+	}
+	v := binary.BigEndian.Uint32(r.b[:4])
+	r.b = r.b[4:]
+	return v
+}
 func (r *reader) cstring() string {
 	// TODO: read up to the next \0, and skip the \0.
-	panic("TODO: cstring")
+	for i := 0; i < len(r.b); i++ {
+		if r.b[i] == 0 {
+			s := string(r.b[:i])
+			r.b = r.b[i+1:]
+			return s
+		}
+	}
+	r.err = fmt.Errorf("pgclient: cstring not null-terminated")
+	return ""
 }
-func (r *reader) bytes(n int) []byte { panic("TODO: bytes") }
+func (r *reader) bytes(n int) []byte {
+	if r.err != nil {
+		return nil
+	}
+	if n < 0 || len(r.b) < n {
+		r.err = fmt.Errorf("pgclient: bytes: not enough bytes")
+		return nil
+	}
+	v := r.b[:n]
+	r.b = r.b[n:]
+	return v
+}
 
 // decodeRowDescription: Int16 count, then per column:
 // name (cstring), table OID (Int32), column number (Int16), type OID (Int32),
@@ -110,5 +162,22 @@ func decodeDataRow(body []byte) ([]sql.NullString, error) {
 // decodeError: a list of fields, each a type byte + cstring, ended by a \0 byte.
 // Keep 'S' severity, 'C' SQLSTATE, 'M' message; skip the rest.
 func decodeError(body []byte) *PgError {
-	panic("TODO: decodeError")
+	r := &reader{b: body}
+	var pgErr PgError
+	for {
+		typ := r.bytes(1)
+		if r.err != nil || typ[0] == 0 {
+			break
+		}
+		value := r.cstring()
+		switch typ[0] {
+		case 'S':
+			pgErr.Severity = value
+		case 'C':
+			pgErr.Code = value
+		case 'M':
+			pgErr.Message = value
+		}
+	}
+	return &pgErr
 }
