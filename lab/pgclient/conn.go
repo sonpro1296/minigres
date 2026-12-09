@@ -221,7 +221,7 @@ func (c *Conn) Query(sql string) ([]*Result, error) {
 				return nil, fmt.Errorf("bad Z message: %w", r.err)
 			}
 			c.status = st[0]
-			return results, pgErr
+			return results, nil
 		default:
 			c.nc.Close()
 			return nil, fmt.Errorf("unexpected message type: %c", msgType)
