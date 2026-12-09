@@ -106,7 +106,6 @@ func Connect(addr, user, database string, timeout time.Duration) (*Conn, error) 
 				return nil, fmt.Errorf("bad S message: %w", r.err)
 			}
 			c.params[key] = value
-			fmt.Printf("ParameterStatus: %s = %s\n", key, value)
 		case 'K':
 			c.pid = r.uint32()
 			c.secret = r.uint32()
@@ -165,3 +164,5 @@ func (c *Conn) Close() error {
 // Status returns the transaction status from the last ReadyForQuery.
 // You will need this in week 8.
 func (c *Conn) Status() byte { return c.status }
+
+func (c *Conn) Param(name string) string { return c.params[name] }
