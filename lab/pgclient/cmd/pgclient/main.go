@@ -41,7 +41,7 @@ func main() {
 	if err != nil {
 		var pgErr *pgclient.PgError
 		if errors.As(err, &pgErr) {
-			fmt.Fprintf(os.Stderr, "ERROR %s (SQLSTATE %s): %s\n", pgErr.Severity, pgErr.Code, pgErr.Message)
+			fmt.Fprintf(os.Stderr, "%s (SQLSTATE %s): %s\n", pgErr.Severity, pgErr.Code, pgErr.Message)
 		} else {
 			fmt.Fprintln(os.Stderr, "query:", err)
 		}

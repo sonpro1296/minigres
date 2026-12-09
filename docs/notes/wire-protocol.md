@@ -111,8 +111,150 @@ exit status 1
   `SetDeadline` on the connection, set for the whole start-up and cleared at `Z`.
 
 ## Simple query
-TODO (step 8-9): `SELECT 1`, `SELECT generate_series(1,1000)`, `SELECT 1; SELECT 2`,
-`SELECT NULL, ''`, `SELEC 1` (SQLSTATE).
 
-## Wireshark capture
-TODO (session C): `tcpdump -w` on the lab host, each packet matched to a message above.
+### Message flow
+```
+client  Q  "SELECT 1\0"
+server  T  RowDescription     columns: names + types       (only for statements that return rows)
+server  D  DataRow  x N       one per row
+server  C  CommandComplete    tag, e.g. "SELECT 1"         (ends ONE statement)
+server  Z  ReadyForQuery      'I'                          (ends the WHOLE query string)
+```
+- A statement is `T D... C` (returns rows) or just `C` (CREATE, INSERT, UPDATE...).
+  `C` ends a statement; `T` is optional.
+- Several statements in one string: one `T D... C` group each, then a single `Z`.
+- On `E` (ErrorResponse) the server still sends `Z`. Keep reading until `Z`, or the
+  next query reads the leftover `Z` and everything is one step out of sync.
+
+### Formats used
+| Message | Body |
+|---|---|
+| `Q` Query | `String` query text, null-terminated |
+| `T` RowDescription | `Int16` count, then per column: `String` name, `Int32` table OID, `Int16` column no., `Int32` type OID, `Int16` type size, `Int32` type modifier, `Int16` format |
+| `D` DataRow | `Int16` count, then per column: `Int32` length (-1 = NULL), `Byte(n)` value as text |
+| `C` CommandComplete | `String` tag |
+| `Z` ReadyForQuery | `Byte1` status: `I` idle, `T` in transaction, `E` failed transaction |
+
+Two different length rules:
+- the message length (in the 5-byte header) **includes itself**;
+- a `DataRow` column length **does not include itself**. `SELECT 1` row:
+  `44 00 00 00 0b 00 01 00 00 00 01 31` = `'D'`, message length 11, 1 column,
+  column length 1, `'1'`.
+
+`SELECT 1` RowDescription body: name `?column?`, table OID 0 and column 0 (not from a
+table), type OID 23 (int4), size 4, modifier -1, format 0 (text).
+
+### Results on the lab host (2026-12-09)
+```
+$ go run ./lab/pgclient/cmd/pgclient "SELECT 1"
+?column?
+1
+(SELECT 1)
+
+$ go run ./lab/pgclient/cmd/pgclient "SELECT generate_series(1,1000)" | tail -3
+999
+1000
+(SELECT 1000)
+
+$ go run ./lab/pgclient/cmd/pgclient "SELECT 1; SELECT 2"
+?column?
+1
+(SELECT 1)
+?column?
+2
+(SELECT 1)
+
+$ go run ./lab/pgclient/cmd/pgclient "SELECT NULL, ''"
+?column? | ?column?
+NULL | 
+(SELECT 1)
+
+$ go run ./lab/pgclient/cmd/pgclient "SELECT 1 WHERE false"
+?column?
+(SELECT 0)
+
+$ go run ./lab/pgclient/cmd/pgclient "CREATE TEMP TABLE t(x int)"
+(CREATE TABLE)
+
+$ go run ./lab/pgclient/cmd/pgclient "SELEC 1"; echo "exit=$?"
+ERROR ERROR (SQLSTATE 42601): syntax error at or near "SELEC"
+exit status 1
+exit=1
+```
+(`ERROR ERROR`: the first is literal text in `main.go`'s format string, the second is
+the severity field. Cosmetic; fixed afterwards.)
+
+What each run shows:
+| Query | Shows |
+|---|---|
+| `SELECT 1` | full `T D C Z` round trip |
+| `generate_series(1,1000)` | 1000 `D` messages, tag `SELECT 1000` (done-when) |
+| `SELECT 1; SELECT 2` | 2 `C`, 1 `Z`: the loop stops at `Z`, not `C` |
+| `SELECT NULL, ''` | length -1 (NULL) vs length 0 (empty string) |
+| `WHERE false` | `T` is still sent with zero rows; tag `SELECT 0` |
+| `CREATE TEMP TABLE` | no `T`, just `C` |
+| `SELEC 1` | `E` with SQLSTATE 42601 (syntax error), then `Z`; exit 1 (done-when) |
+
+Worth noticing:
+- In `SELECT 1; SELECT 2` the second tag is `SELECT 1`, not `SELECT 2`: for SELECT the
+  number in the tag is the **row count**, not the statement.
+
+### Bugs found while building Query
+- **No length on `Q`.** Sent `51 53 45 4c 45 ...`: the server would read "SELE" as a
+  ~1.4 GB length. Framing is a contract in both directions; use `writeMessage`.
+- **Lost rows (Go copy).** `append(results, *currentResult)` stores a copy; rows and
+  tag were then added to the original, which was never returned. Fixed by storing
+  pointers (`[]*Result`) so there is one struct per result.
+- **One state too few.** `C` was treated as "the current result's tag", so `CREATE`
+  (no `T`) failed and `SELECT 1; INSERT ...` overwrote the first tag. Fix: two states,
+  open result / no open result; `C` closes the open result (`currentResult = nil`), and
+  a `C` with no open result creates a tag-only result.
+- **Nil pointer inside an interface.** `Query` returned a nil `*PgError` as `error`; the
+  interface then holds a type, so `err != nil` was true for a successful query and
+  `main` crashed reading `pgErr.Severity`. Rule: for "no error", return a plain `nil`.
+- **Cross-message check.** Each `DataRow` must have as many values as the
+  `RowDescription` has columns; otherwise the stream is out of sync.
+
+## Wireshark capture (2026-12-09)
+
+`sudo tcpdump -i lo -w ~/pg-week3.pcap 'tcp port 5432'` on the lab host while running
+`pgclient "SELECT 1"` (client port 43940) and `pgclient "SELEC 1"` (client port 43948),
+opened in Wireshark on the laptop. Wireshark decodes port 5432 as PGSQL.
+`>` = client to server, `<` = server to client. Frame lengths include 66 bytes of
+Ethernet/IP/TCP headers, so Postgres payload = length - 66.
+
+### Connection 1: `SELECT 1` (client port 43940)
+| Frame | Direction | Wireshark | Len | Payload | Matches |
+|---|---|---|---|---|---|
+| 1-3 | | SYN, SYN-ACK, ACK | | 0 | TCP handshake (`DialTimeout`) |
+| 4 | > | `?` | 107 | 41 | startup message: length 41 = `0x29`; `?` because it has no type byte |
+| 6 | < | `R/S x15/K/Z` | 535 | 469 | **all 18 start-up messages in one TCP segment** |
+| 7 | > | ACK Seq=42 Ack=470 | 66 | 0 | client has sent 41 bytes, received 469 |
+| 8 | > | `Q` | 80 | 14 | `'Q'` + length 13 + `"SELECT 1\0"` (9) |
+| 9 | < | `T/D/C/Z` | 132 | 66 | T 34 + D 12 + C 14 + Z 6 = 66: whole result in one segment |
+| 10 | > | `X` | 71 | 5 | Terminate: `'X'` + length 4, from `Close()` |
+| 11-14 | | FIN, ACK, FIN | | 0 | TCP close (client FIN Seq=61 = 41 + 14 + 5 + 1) |
+
+### Connection 2: `SELEC 1` (client port 43948)
+| Frame | Direction | Wireshark | Len | Payload | Matches |
+|---|---|---|---|---|---|
+| 16-18 | | SYN, SYN-ACK, ACK | | 0 | TCP handshake |
+| 19 | > | `?` | 107 | 41 | startup message |
+| 21 | < | `R/S x15/K/Z` | 535 | 469 | start-up, again one segment |
+| 23 | > | `Q` | 79 | 13 | `'Q'` + length 12 + `"SELEC 1\0"` (8) |
+| 24 | < | `E/Z` | 166 | 100 | ErrorResponse (SQLSTATE 42601), then ReadyForQuery |
+| 25 | > | `X` | 71 | 5 | Terminate |
+| 26-29 | | FIN, ACK, FIN | | 0 | TCP close (server FIN Seq=570 = 1 + 469 + 100) |
+
+### What the capture shows
+- **TCP segments are not messages.** Prediction: how many TCP packets for the 18
+  start-up messages? Answer: **one** (535 bytes). The query reply (`T D C Z`) also came
+  as one. The reverse happens too: one big message can be split over several segments.
+  This is why `readMessage` reads by the length field with `io.ReadFull` and never
+  assumes "one `Read` = one message".
+- The byte counts line up exactly with the formats: startup 41, `Q` 14 / 13,
+  `X` 5, and TCP sequence numbers (`Seq=42 Ack=470`) equal the payload bytes so far.
+- `X` (Terminate) is sent before the TCP FIN: `Close()` says goodbye at the protocol
+  level, then closes the socket.
+- Frames 12 and 27 are TCP retransmissions of the client's FIN, a few ms later. This is
+  TCP-level, below the Postgres protocol; not investigated further.
