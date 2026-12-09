@@ -51,7 +51,7 @@ func main() {
 }
 
 // printResult prints a result roughly like psql does.
-func printResult(r pgclient.Result) {
+func printResult(r *pgclient.Result) {
 	if len(r.Columns) > 0 {
 		names := make([]string, len(r.Columns))
 		for i, c := range r.Columns {

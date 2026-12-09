@@ -151,12 +151,65 @@ func (r *reader) bytes(n int) []byte {
 // name (cstring), table OID (Int32), column number (Int16), type OID (Int32),
 // type size (Int16), type modifier (Int32), format code (Int16).
 func decodeRowDescription(body []byte) ([]Column, error) {
-	panic("TODO: decodeRowDescription")
+	// panic("TODO: decodeRowDescription")
+	r := &reader{b: body}
+	numFields := r.int16()
+	if numFields < 0 {
+		return nil, fmt.Errorf("bad RowDescription: negative field count %d", numFields)
+	}
+	if r.err != nil {
+		return nil, fmt.Errorf("bad RowDescription: %w", r.err)
+	}
+	cols := make([]Column, numFields)
+	for i := 0; i < int(numFields); i++ {
+		cols[i].Name = r.cstring()
+		r.uint32() // TableOID
+		r.int16()  // ColumnNumber
+		cols[i].TypeOID = r.uint32()
+		r.int16() // TypeSize
+		r.int32() // TypeModifier
+		r.int16() // FormatCode
+		if r.err != nil {
+			return nil, fmt.Errorf("bad RowDescription: %w", r.err)
+		}
+	}
+	if len(r.b) != 0 {
+		return nil, fmt.Errorf("bad RowDescription: %d extra bytes", len(r.b))
+	}
+	return cols, nil
+
 }
 
 // decodeDataRow: Int16 count, then per column: Int32 length (-1 = NULL), then bytes (Q5).
 func decodeDataRow(body []byte) ([]sql.NullString, error) {
-	panic("TODO: decodeDataRow")
+	r := &reader{b: body}
+	numCols := r.int16()
+	if numCols < 0 {
+		return nil, fmt.Errorf("bad DataRow: negative column count %d", numCols)
+	}
+	if r.err != nil {
+		return nil, fmt.Errorf("bad DataRow: %w", r.err)
+	}
+	row := make([]sql.NullString, numCols)
+	for i := 0; i < int(numCols); i++ {
+		length := r.int32()
+		if r.err != nil {
+			return nil, fmt.Errorf("bad DataRow: %w", r.err)
+		}
+		if length == -1 {
+			row[i] = sql.NullString{Valid: false}
+		} else {
+			data := r.bytes(int(length))
+			if r.err != nil {
+				return nil, fmt.Errorf("bad DataRow: %w", r.err)
+			}
+			row[i] = sql.NullString{String: string(data), Valid: true}
+		}
+	}
+	if len(r.b) != 0 {
+		return nil, fmt.Errorf("bad DataRow: %d extra bytes", len(r.b))
+	}
+	return row, nil
 }
 
 // decodeError: a list of fields, each a type byte + cstring, ended by a \0 byte.

@@ -141,7 +141,7 @@ func Connect(addr, user, database string, timeout time.Duration) (*Conn, error) 
 // Query runs one simple Query and returns one Result per statement in sql.
 // On an ErrorResponse it still reads up to ReadyForQuery before returning
 // the error, so the connection stays in sync (Q4).
-func (c *Conn) Query(sql string) ([]Result, error) {
+func (c *Conn) Query(sql string) ([]*Result, error) {
 	// TODO: send 'Q' with the query string, null-terminated.
 	// TODO (Q4): loop until 'Z', not 'C':
 	//   'T' start a new Result, decode columns
@@ -152,13 +152,92 @@ func (c *Conn) Query(sql string) ([]Result, error) {
 	//   'N' ignore (or print)
 	//   'Z' save status; return results and any remembered error
 	//   anything else: error and close the connection
-	panic("TODO: Query")
+	err := writeMessage(c.nc, 'Q', append([]byte(sql), 0))
+	if err != nil {
+		c.nc.Close()
+		return nil, fmt.Errorf("write Q message: %w", err)
+	}
+
+	var results []*Result
+	var currentResult *Result
+	var pgErr *PgError
+
+	for {
+		msgType, body, err := readMessage(c.nc)
+		if err != nil {
+			c.nc.Close()
+			return nil, fmt.Errorf("read message: %w", err)
+		}
+		r := &reader{b: body}
+		switch msgType {
+		case 'T':
+			cols, err := decodeRowDescription(body)
+			if err != nil {
+				c.nc.Close()
+				return nil, fmt.Errorf("decode row description: %w", err)
+			}
+			results = append(results, &Result{Columns: cols})
+			currentResult = results[len(results)-1]
+		case 'D':
+			if currentResult == nil {
+				c.nc.Close()
+				return nil, fmt.Errorf("received D message without T")
+			}
+			row, err := decodeDataRow(body)
+			if len(row) != len(currentResult.Columns) {
+				c.nc.Close()
+				return nil, fmt.Errorf("bad DataRow: expected %d columns, got %d", len(currentResult.Columns), len(row))
+			}
+			if err != nil {
+				c.nc.Close()
+				return nil, fmt.Errorf("decode data row: %w", err)
+			}
+			currentResult.Rows = append(currentResult.Rows, row)
+		case 'C':
+			if currentResult == nil {
+				// c.nc.Close()
+				// return nil, fmt.Errorf("received C message without T")
+				result := &Result{}
+				results = append(results, result)
+				currentResult = results[len(results)-1]
+			}
+			if len(body) < 1 {
+				c.nc.Close()
+				return nil, fmt.Errorf("bad C message: too short")
+			}
+			currentResult.Tag = string(body[:len(body)-1])
+			currentResult = nil
+
+		case 'I':
+			// EmptyQueryResponse: nothing to do
+		case 'E':
+			pgErr = decodeError(body)
+		case 'N':
+			// Ignore notice
+		case 'Z':
+			st := r.bytes(1)
+			if r.err != nil {
+				c.nc.Close()
+				return nil, fmt.Errorf("bad Z message: %w", r.err)
+			}
+			c.status = st[0]
+			return results, pgErr
+		default:
+			c.nc.Close()
+			return nil, fmt.Errorf("unexpected message type: %c", msgType)
+		}
+	}
 }
 
 // Close sends Terminate ('X') and closes the connection.
 func (c *Conn) Close() error {
 	// TODO: send 'X' with an empty body (length 4), then close nc.
-	panic("TODO: Close")
+	err := writeMessage(c.nc, 'X', nil)
+	if err != nil {
+		c.nc.Close()
+		return fmt.Errorf("write X message: %w", err)
+	}
+	return c.nc.Close()
 }
 
 // Status returns the transaction status from the last ReadyForQuery.
