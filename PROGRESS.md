@@ -176,3 +176,60 @@ Copy this block for each week. A target is met only with evidence: the command a
 - What I learned:
 - What went wrong / blockers:
 - Carry over to next week:
+
+### Week 3: Postgres wire protocol
+- Planned hours: 10
+- Target (from `plan/stage-0-foundations.md`): the client runs `SELECT 1` and
+  `SELECT generate_series(1,1000)`; an invalid query prints its SQLSTATE;
+  `docs/notes/wire-protocol.md` has the annotated message sequence.
+- Met? yes (2026-12-09).
+- Definition of done:
+  - [x] `lab/pgclient` with no driver: startup (protocol 3.0, trust), simple `Query`,
+        decodes RowDescription, DataRow, CommandComplete, ReadyForQuery, ErrorResponse.
+  - [x] `SELECT 1` and `SELECT generate_series(1,1000)` work on the lab host.
+  - [x] An invalid query prints its SQLSTATE.
+  - [x] `tcpdump -w` capture opened in Wireshark, each packet matched to a message.
+  - [x] `docs/notes/wire-protocol.md` with the annotated message sequence.
+- Evidence (command and output, or file path): all in `docs/notes/wire-protocol.md`.
+  - Start-up, raw and decoded (2026-12-08): `R`, 15 x `S`, `K`, `Z`; `server_version 18.7`.
+  - Start-up failures (2026-12-08): replica without a trust rule gives
+    `unsupported auth method: code 10`; a silent listener (`nc -l 5555`) gives
+    `i/o timeout` after 2 s.
+  - Queries on the lab host (2026-12-09):
+    ```
+    $ go run ./lab/pgclient/cmd/pgclient "SELECT generate_series(1,1000)" | tail -3
+    999
+    1000
+    (SELECT 1000)
+    $ go run ./lab/pgclient/cmd/pgclient "SELEC 1"; echo "exit=$?"
+    ERROR ERROR (SQLSTATE 42601): syntax error at or near "SELEC"
+    exit status 1
+    exit=1
+    ```
+    (`ERROR ERROR` was a format-string slip in `main.go`, fixed afterwards; output is
+    now `ERROR (SQLSTATE 42601): ...`.) Also checked: `SELECT 1; SELECT 2` (two results),
+    `SELECT NULL, ''`, `SELECT 1 WHERE false`, `CREATE TEMP TABLE`.
+  - Wireshark (2026-12-09): `tcpdump -i lo` on the lab host; frames matched to messages in
+    the note (startup 41 bytes, `Q` 14, `T/D/C/Z` 66, `E/Z` 100, `X` 5).
+- Decision 2026-12-01: Postgres ports stay open (LAB_BIND_IP=0.0.0.0) and the primary
+  gets `host all postgres 172.28.0.1/32 trust` at the top of `pg_hba.conf`, so trust
+  applies only to connections from the lab host itself. Verified from the lab host:
+  `psql -h 127.0.0.1 -U postgres -c "SELECT 1;"` connects with no password.
+  Not yet verified: from the laptop, the same command must still ask for a password.
+- AI did: coached Session A (Q1-Q5) and simplified the 54.2 reading; wrote the
+  `lab/pgclient` skeleton and `cmd/pgclient/main.go`; reviewed each step against fake
+  servers; wrote `docs/notes/wire-protocol.md` from my outputs. I wrote the framing,
+  reader, decoders, `Connect`, `Query` and `Close`.
+- What I learned:
+  - Predictions were 1 of 3: 15 ParameterStatus (not ~5), and `K` comes right before `Z`.
+  - TCP segments are not messages: all 18 start-up messages arrived in one segment.
+  - The message length includes itself; a DataRow column length does not.
+  - `C` ends a statement, `Z` ends the query string; commands like CREATE send no `T`.
+  - Go: `append(slice, *p)` stores a copy; a nil `*PgError` returned as `error` is not
+    `== nil`; `DialTimeout` does not limit reads, `SetDeadline` does.
+- What went wrong / blockers: `make lab-up` failed because `lab/.env` was missing on the
+  lab host (2026-12-01); fixed. Several decoder and `Query` bugs, listed in the note.
+- Carry over to next week:
+  - Laptop check that the trust rule does not reach the internet (see Decision above).
+  - No automated tests for `lab/pgclient` yet: table-driven tests for `readMessage` and
+    the decoders, using the byte strings in the note.
