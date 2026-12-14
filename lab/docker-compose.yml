@@ -19,7 +19,10 @@ x-pg-common: &pg-common
     # and the image agree.
     PGDATA: /var/lib/postgresql/18/docker
   networks: [lab]
-  restart: unless-stopped
+  # "no", not unless-stopped: during failover experiments (week 4) a killed primary
+  # must STAY dead. If Docker restarted it, it would come back as a second primary
+  # and accept writes while a replica is being promoted (split-brain).
+  restart: "no"
 
 services:
   pg-primary:
