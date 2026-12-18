@@ -233,3 +233,63 @@ Copy this block for each week. A target is met only with evidence: the command a
   - Laptop check that the trust rule does not reach the internet (see Decision above).
   - No automated tests for `lab/pgclient` yet: table-driven tests for `readMessage` and
     the decoders, using the byte strings in the note.
+
+### Week 4: Failover by hand
+- Planned hours: 10
+- Target (from `plan/stage-0-foundations.md`): `docs/runbook-failover.md` has exact commands,
+  timings, and a table "setting -> acknowledged writes lost"; it can be followed from scratch.
+- Met? partly (2026-12-14): writer built, lab prepared, one async failover run done.
+  Not done: rejoin of the old primary with `pg_rewind`, the sync run, the runbook.
+  Moved on to week 5 by choice; the rest is carried over below.
+- Done:
+  - [x] Writer `lab/failover/writer` (pgx): logs an id only after its commit is acknowledged,
+        batched fsync, sticky log error, stops on the first unknown outcome.
+  - [x] `lab/failover/setup.sql`, `lab/failover/check-acks.sql` (lost + unacknowledged).
+  - [x] Sanity run, no failover (2026-12-13): 1000 acknowledged, 0 lost, 0 unacknowledged.
+  - [x] Lab: `restart: "no"` on all Postgres containers; `data_checksums` = on (so `pg_rewind`
+        needs no `wal_log_hints`); new random passwords in `lab/.env`; `~/.pgpass` on the lab host.
+  - [x] Async run 1 (2026-12-14): kill primary, compare LSNs, promote pg-replica1, repoint pg-replica2.
+- Evidence:
+  - Restart policy:
+    ```
+    $ docker inspect -f '{{.Name}} {{.HostConfig.RestartPolicy.Name}}' pg-primary pg-replica1 pg-replica2
+    /pg-primary no
+    /pg-replica1 no
+    /pg-replica2 no
+    ```
+  - Async run 1, writer summary at the kill:
+    ```
+    Acknowledged writes: 9083
+    Last acknowledged id: 9083
+    Unknown outcome for id: 9084
+    Elapsed time: 22.535044892s
+    Writes per second: 403.06
+    Stopped due to error: unknown outcome: unexpected EOF
+    ```
+  - Both replicas at the kill (port 5433, 5434): in recovery, received = replayed = `0/4246EB0` (a tie).
+  - Promoted pg-replica1: `pg_walfile_name(pg_current_wal_lsn())` = `000000020000000000000004` (timeline 2).
+  - Repointed pg-replica2 (`primary_conninfo` host -> pg-replica1, reload), its log:
+    ```
+    started streaming WAL from primary at 0/4000000 on timeline 1
+    End of WAL reached on timeline 1 at 0/4246EB0.
+    new target timeline is 2
+    restarted WAL streaming at 0/4000000 on timeline 2
+    ```
+  - `check-acks.sql` on the new primary: acknowledged 9083, **lost 0**, unacknowledged 0.
+- Notes:
+  - Async 0 lost is ONE run, not a guarantee: replicas on the same host get WAL in microseconds,
+    so a random kill rarely lands between the local commit and shipping. Toxiproxy latency or
+    more concurrent writers would widen that window.
+  - `pg_control_checkpoint().timeline_id` still showed 1 right after promotion (fast promotion
+    does not wait for a checkpoint); the WAL file name shows the new timeline immediately.
+  - A killed container's name disappears from Docker DNS ("could not translate host name").
+  - Repointing: the robust command sets the whole `primary_conninfo`, with the password taken
+    from the container's environment.
+  - Week 3 carry-over closed: `make lab-reset` removed the trust line; there is no trust rule now.
+- Carry over:
+  - Rejoin the old primary with `pg_rewind` (optionally `pg_waldump` from `0/4246EB0` first, to
+    see whether id 9084 committed locally on the old primary).
+  - Sync run: `synchronous_standby_names = 'ANY 1 ("pg-replica1", "pg-replica2")'`.
+  - Timings for every step (T0-T3).
+  - `docs/runbook-failover.md` with commands, timings, and the result table.
+  - Tests for `lab/pgclient` (from week 3).

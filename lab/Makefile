@@ -1,4 +1,4 @@
-VOLUMES := minigres-pg-primary minigres-pg-replica1 minigres-pg-replica2
+VOLUMES := minigres-pg-primary minigres-pg-replica1 minigres-pg-replica2 minigres-pg-logical
 
 .PHONY: lab-volumes lab-up lab-down lab-reset lab-check
 

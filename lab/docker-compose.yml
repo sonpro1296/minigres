@@ -108,6 +108,22 @@ services:
         condition: service_healthy
     healthcheck: *replica-health
 
+  # Standalone instance (NOT a physical replica): a writable server that can be a
+  # logical-replication subscriber (week 5) and later a resharding target (stage 4).
+  pg-logical:
+    <<: *pg-common
+    container_name: pg-logical
+    hostname: pg-logical
+    environment:
+      <<: *pg-env
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in lab/.env}
+    command: ["postgres", "-c", "cluster_name=pg-logical"]
+    volumes:
+      - pg-logical-data:/var/lib/postgresql
+    ports:
+      - "${LAB_BIND_IP:-127.0.0.1}:5435:5432"
+    healthcheck: *replica-health
+
 networks:
   lab:
     ipam:
@@ -124,3 +140,6 @@ volumes:
   pg-replica2-data:
     external: true
     name: minigres-pg-replica2
+  pg-logical-data:
+    external: true
+    name: minigres-pg-logical
