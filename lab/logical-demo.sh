@@ -21,7 +21,10 @@ TIMEOUT_S=10
 P() { docker exec -i pg-primary psql -U postgres -d postgres -v ON_ERROR_STOP=1 -qAt "$@"; }
 L() { docker exec -i pg-logical psql -U postgres -d postgres -v ON_ERROR_STOP=1 -qAt "$@"; }
 
-now_ms() { date +%s%3N; }
+# Milliseconds since boot: a MONOTONIC clock, so durations can never go negative.
+# (date +%s%3N reads the wall clock, which NTP can step backwards mid-measurement;
+# a first version of this script printed "-388 ms" that way.) Resolution: 10 ms.
+now_ms() { awk '{ printf "%d", $1 * 1000 }' /proc/uptime; }
 
 # The subscriber's table as one comparable string, e.g. "1:apple,2:banana".
 # ORDER BY matters: after an UPDATE the row moves (MVCC writes a new row version).
